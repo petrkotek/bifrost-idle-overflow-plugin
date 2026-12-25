@@ -1,0 +1,17 @@
+{
+  "assume_idle_on_start": false,
+  "track_providers": ["oMLX-Ultra"],
+  "rules": [
+    {
+      "name": "olmx-to-ultra-when-idle",
+      "source_provider": "oMLX",
+      "target_provider": "oMLX-Ultra",
+      "idle_threshold": "10m",
+      "mode": "primary",
+      "source_models": ["swift_q4"],
+      "model_map": {
+        "swift_q4": "swift_q4"
+      }
+    }
+  ]
+}
