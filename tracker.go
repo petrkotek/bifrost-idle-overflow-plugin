@@ -150,7 +150,7 @@ func (t *idleTracker) finish(attempt *attemptState) {
 	attempt.phase = attemptFinished
 }
 
-func (t *idleTracker) canOverflow(provider string, threshold time.Duration) (bool, time.Duration) {
+func (t *idleTracker) checkOverflow(provider string, threshold time.Duration) (bool, time.Duration, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	state := t.providerLocked(provider)
@@ -159,11 +159,17 @@ func (t *idleTracker) canOverflow(provider string, threshold time.Duration) (boo
 		lastFinished = t.startedAt
 	}
 	idle := t.now().Sub(lastFinished)
-	if state.normalPending+state.normalActive > 0 {
-		return false, idle
+	directRequests := state.normalPending + state.normalActive
+	if directRequests > 0 {
+		return false, idle, directRequests
 	}
 	if state.lastNormalFinished.IsZero() && t.assumeIdleOnStart {
-		return true, idle
+		return true, idle, 0
 	}
-	return idle >= threshold, idle
+	return idle >= threshold, idle, 0
+}
+
+func (t *idleTracker) canOverflow(provider string, threshold time.Duration) (bool, time.Duration) {
+	eligible, idle, _ := t.checkOverflow(provider, threshold)
+	return eligible, idle
 }

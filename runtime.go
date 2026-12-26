@@ -1,7 +1,11 @@
 package main
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/maximhq/bifrost/core/schemas"
 )
@@ -30,6 +34,64 @@ type requestPlan struct {
 	overflow      *overflowRoute
 }
 
+type requestDecision struct {
+	action         string
+	reason         string
+	ruleName       string
+	sourceProvider string
+	sourceModel    string
+	targetProvider string
+	targetModel    string
+	idle           time.Duration
+	threshold      time.Duration
+	direct         int
+	hasIdle        bool
+	hasThreshold   bool
+	hasDirect      bool
+}
+
+func logField(value string) string {
+	for _, r := range value {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return strconv.Quote(value)
+		}
+	}
+	return value
+}
+
+func formatDecisionRoute(provider, model string) string {
+	provider = logField(provider)
+	model = logField(model)
+	if model == "" {
+		return provider
+	}
+	return provider + "/" + model
+}
+
+func (d requestDecision) message() string {
+	var message strings.Builder
+	fmt.Fprintf(&message, "idle-overflow decision=%s reason=%s from=%s",
+		d.action, d.reason, formatDecisionRoute(d.sourceProvider, d.sourceModel))
+	if d.action == "redirect" || d.action == "fallback" {
+		fmt.Fprintf(&message, " to=%s", formatDecisionRoute(d.targetProvider, d.targetModel))
+	} else if d.targetProvider != "" {
+		fmt.Fprintf(&message, " target=%s", formatDecisionRoute(d.targetProvider, d.targetModel))
+	}
+	if d.ruleName != "" {
+		fmt.Fprintf(&message, " rule=%s", logField(d.ruleName))
+	}
+	if d.hasDirect {
+		fmt.Fprintf(&message, " direct=%d", d.direct)
+	}
+	if d.hasIdle {
+		fmt.Fprintf(&message, " idle=%s", d.idle)
+	}
+	if d.reason == "idle_threshold_not_met" && d.hasThreshold {
+		fmt.Fprintf(&message, " threshold=%s", d.threshold)
+	}
+	return message.String()
+}
+
 func newPluginRuntime(config *pluginConfig, now func() time.Time) *pluginRuntime {
 	providers := append([]string(nil), config.trackProviders...)
 	for _, rule := range config.rules {
@@ -41,12 +103,37 @@ func newPluginRuntime(config *pluginConfig, now func() time.Time) *pluginRuntime
 	}
 }
 
+func (r *pluginRuntime) isTargetProvider(provider string) bool {
+	for _, rule := range r.config.rules {
+		if rule.targetProvider == provider {
+			return true
+		}
+	}
+	return false
+}
+
 func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) error {
 	provider, model, fallbacks := req.GetRequestFields()
+	sourceProvider := string(provider)
+	decision := requestDecision{
+		action:         "keep",
+		reason:         "untracked_provider",
+		sourceProvider: sourceProvider,
+		sourceModel:    model,
+	}
+	defer func() {
+		ctx.Log(schemas.LogLevelInfo, decision.message())
+	}()
+
+	providerMatched := false
+	modelMatched := false
+	var firstBlock *requestDecision
+
 	for _, rule := range r.config.rules {
-		if provider != schemas.ModelProvider(rule.sourceProvider) {
+		if sourceProvider != rule.sourceProvider {
 			continue
 		}
+		providerMatched = true
 		if len(rule.sourceModels) > 0 {
 			allowed := false
 			for _, sourceModel := range rule.sourceModels {
@@ -59,6 +146,7 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 				continue
 			}
 		}
+		modelMatched = true
 		targetModel := rule.modelMap[model]
 		if targetModel == "" {
 			targetModel = rule.defaultTargetModel
@@ -66,10 +154,34 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		if targetModel == "" {
 			continue
 		}
-		eligible, _ := r.tracker.canOverflow(rule.targetProvider, rule.idleThreshold)
+
+		ruleDecision := requestDecision{
+			action:         "keep",
+			reason:         "idle_threshold_not_met",
+			ruleName:       rule.name,
+			sourceProvider: sourceProvider,
+			sourceModel:    model,
+			targetProvider: rule.targetProvider,
+			targetModel:    targetModel,
+			threshold:      rule.idleThreshold,
+			hasThreshold:   true,
+		}
+		eligible, idle, direct := r.tracker.checkOverflow(rule.targetProvider, rule.idleThreshold)
+		ruleDecision.idle = idle
+		ruleDecision.hasIdle = true
+		if direct > 0 {
+			ruleDecision.direct = direct
+			ruleDecision.hasDirect = true
+			ruleDecision.reason = "target_busy"
+		}
 		if !eligible {
+			if firstBlock == nil {
+				blocked := ruleDecision
+				firstBlock = &blocked
+			}
 			continue
 		}
+
 		route := &overflowRoute{provider: rule.targetProvider, model: targetModel}
 		if rule.mode == "fallback" {
 			fallbacks = append(fallbacks, schemas.Fallback{
@@ -80,10 +192,13 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 			route.attemptIndex = len(fallbacks)
 			plan := &requestPlan{
 				tracker:       r.tracker,
-				normalPending: r.tracker.beginNormalPending(string(provider)),
+				normalPending: r.tracker.beginNormalPending(sourceProvider),
 				overflow:      route,
 			}
 			ctx.SetValue(planContextKey, plan)
+			ruleDecision.action = "fallback"
+			ruleDecision.reason = "idle"
+			decision = ruleDecision
 			return nil
 		}
 		req.SetProvider(schemas.ModelProvider(rule.targetProvider))
@@ -92,16 +207,42 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		if actualProvider != schemas.ModelProvider(rule.targetProvider) || actualModel != targetModel {
 			req.SetProvider(provider)
 			req.SetModel(model)
+			ruleDecision.reason = "route_mutation_unsupported"
+			if firstBlock == nil {
+				blocked := ruleDecision
+				firstBlock = &blocked
+			}
 			continue
 		}
 		plan := &requestPlan{tracker: r.tracker, overflow: route}
 		ctx.SetValue(planContextKey, plan)
+		ruleDecision.action = "redirect"
+		ruleDecision.reason = "idle"
+		decision = ruleDecision
 		return nil
 	}
-	if r.tracker.tracks(string(provider)) {
+
+	if firstBlock != nil {
+		decision = *firstBlock
+	} else if !providerMatched {
+		switch {
+		case r.isTargetProvider(sourceProvider):
+			decision.reason = "direct_target"
+		case r.tracker.tracks(sourceProvider):
+			decision.reason = "tracked_request"
+		default:
+			decision.reason = "untracked_provider"
+		}
+	} else if !modelMatched {
+		decision.reason = "model_not_allowed"
+	} else {
+		decision.reason = "no_target_model"
+	}
+
+	if r.tracker.tracks(sourceProvider) {
 		plan := &requestPlan{
 			tracker:       r.tracker,
-			normalPending: r.tracker.beginNormalPending(string(provider)),
+			normalPending: r.tracker.beginNormalPending(sourceProvider),
 		}
 		ctx.SetValue(planContextKey, plan)
 	}

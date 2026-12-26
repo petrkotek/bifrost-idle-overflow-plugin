@@ -13,6 +13,18 @@ A native Go plugin for Bifrost that redirects eligible requests to an idle targe
 
 Both `primary` route replacement and `fallback` insertion are supported. The implementation currently covers LLM post-hooks, final stream chunks, Bifrost errors, and HTTP transport completion. Realtime/WebSocket, SDK, cancellation, and other deployed completion paths still require target-pipeline verification.
 
+## Request decision logs
+
+Each top-level pre-request hook emits one info-level plugin log entry through `ctx.Log`. Entries contain the decision, reason, original route, and any relevant target/idle details; request payloads are not logged. Values containing whitespace or control characters are quoted to keep each entry on one line.
+
+```text
+idle-overflow decision=redirect reason=idle from=oMLX/swift_q4 to=oMLX-Ultra/swift_q4 rule=max-to-ultra idle=10m0s
+idle-overflow decision=keep reason=target_busy from=oMLX/swift_q4 target=oMLX-Ultra/swift_q4 rule=max-to-ultra direct=1 idle=2m0s
+idle-overflow decision=keep reason=direct_target from=oMLX-Ultra/swift_q4
+```
+
+Reason values include `idle`, `target_busy`, `idle_threshold_not_met`, `direct_target`, `tracked_request`, `untracked_provider`, `model_not_allowed`, `no_target_model`, and `route_mutation_unsupported`.
+
 ## Native macOS build
 
 Install Go 1.27.4 and Apple's Command Line Tools (`xcode-select --install` if needed), then use the same Go toolchain and CGO settings as the Bifrost host. The reported target uses Go 1.27.4 on Darwin/arm64 with CGO enabled.
