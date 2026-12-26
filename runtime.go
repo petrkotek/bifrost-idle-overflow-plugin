@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -12,9 +11,8 @@ import (
 )
 
 type pluginRuntime struct {
-	config        *pluginConfig
-	tracker       *idleTracker
-	randomFloat64 func() float64
+	config  *pluginConfig
+	tracker *idleTracker
 }
 
 type pluginContextKey int
@@ -51,6 +49,9 @@ type requestDecision struct {
 	hasIdle        bool
 	hasThreshold   bool
 	hasDirect      bool
+	sourceInFlight int
+	targetInFlight int
+	hasLoad        bool
 	sessionID      string
 }
 
@@ -91,6 +92,9 @@ func (d requestDecision) message() string {
 	if d.hasDirect {
 		fmt.Fprintf(&message, " direct=%d", d.direct)
 	}
+	if d.hasLoad {
+		fmt.Fprintf(&message, " source_inflight=%d target_inflight=%d", d.sourceInFlight, d.targetInFlight)
+	}
 	if d.hasIdle {
 		fmt.Fprintf(&message, " idle=%s", d.idle)
 	}
@@ -103,15 +107,27 @@ func (d requestDecision) message() string {
 	return message.String()
 }
 
+// shouldRedirectForLoad projects the incoming request onto the source/target load.
+// A target below the requested share is redirected; otherwise the source keeps it.
+func shouldRedirectForLoad(fraction float64, sourceInFlight, targetInFlight int) bool {
+	if fraction <= 0 {
+		return false
+	}
+	if fraction >= 1 {
+		return true
+	}
+	totalInFlight := sourceInFlight + targetInFlight
+	return float64(targetInFlight) < fraction*float64(totalInFlight+1)
+}
+
 func newPluginRuntime(config *pluginConfig, now func() time.Time) *pluginRuntime {
 	providers := append([]string(nil), config.trackProviders...)
 	for _, rule := range config.rules {
 		providers = append(providers, rule.sourceProvider, rule.targetProvider)
 	}
 	return &pluginRuntime{
-		config:        config,
-		tracker:       newIdleTracker(providers, now, config.assumeIdleOnStart),
-		randomFloat64: rand.Float64,
+		config:  config,
+		tracker: newIdleTracker(providers, now, config.assumeIdleOnStart),
 	}
 }
 
@@ -138,12 +154,6 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		decision.sessionID, _ = ctx.Value(schemas.BifrostContextKeySessionID).(string)
 		ctx.Log(schemas.LogLevelInfo, decision.message())
 	}()
-
-	sampledOut := r.config.redirectFraction <= 0
-	if !sampledOut && r.config.redirectFraction < 1 {
-		// Draw once per request so every matching rule uses the same decision.
-		sampledOut = r.randomFloat64() >= r.config.redirectFraction
-	}
 
 	providerMatched := false
 	modelMatched := false
@@ -186,6 +196,13 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 			threshold:      rule.idleThreshold,
 			hasThreshold:   true,
 		}
+		var sourceInFlight, targetInFlight int
+		if r.config.redirectFraction < 1 {
+			sourceInFlight, targetInFlight = r.tracker.inFlightCounts(rule.sourceProvider, rule.targetProvider)
+			ruleDecision.sourceInFlight = sourceInFlight
+			ruleDecision.targetInFlight = targetInFlight
+			ruleDecision.hasLoad = true
+		}
 		eligible, idle, direct := r.tracker.checkOverflow(rule.targetProvider, rule.idleThreshold)
 		ruleDecision.idle = idle
 		ruleDecision.hasIdle = true
@@ -201,13 +218,17 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 			}
 			continue
 		}
-		if sampledOut {
-			ruleDecision.reason = "sampled_out"
+		if !shouldRedirectForLoad(r.config.redirectFraction, sourceInFlight, targetInFlight) {
+			ruleDecision.reason = "load_ratio_met"
 			if firstBlock == nil {
 				blocked := ruleDecision
 				firstBlock = &blocked
 			}
 			continue
+		}
+		redirectReason := "idle"
+		if r.config.redirectFraction < 1 {
+			redirectReason = "load_ratio"
 		}
 
 		route := &overflowRoute{provider: rule.targetProvider, model: targetModel}
@@ -227,7 +248,7 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 			plan.normalPending.preserveIdle = preserveIdle
 			ctx.SetValue(planContextKey, plan)
 			ruleDecision.action = "fallback"
-			ruleDecision.reason = "idle"
+			ruleDecision.reason = redirectReason
 			decision = ruleDecision
 			return nil
 		}
@@ -247,7 +268,7 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		plan := &requestPlan{tracker: r.tracker, overflow: route, preserveIdle: preserveIdle}
 		ctx.SetValue(planContextKey, plan)
 		ruleDecision.action = "redirect"
-		ruleDecision.reason = "idle"
+		ruleDecision.reason = redirectReason
 		decision = ruleDecision
 		return nil
 	}

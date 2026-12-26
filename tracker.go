@@ -155,6 +155,18 @@ func (t *idleTracker) finish(attempt *attemptState) {
 	attempt.phase = attemptFinished
 }
 
+// inFlightCounts returns the plugin-observed pending, active, and overflow attempts
+// currently assigned to each provider.
+func (t *idleTracker) inFlightCounts(source, target string) (int, int) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	sourceState := t.providerLocked(source)
+	targetState := t.providerLocked(target)
+	sourceInFlight := sourceState.normalPending + sourceState.normalActive + sourceState.overflowActive
+	targetInFlight := targetState.normalPending + targetState.normalActive + targetState.overflowActive
+	return sourceInFlight, targetInFlight
+}
+
 func (t *idleTracker) checkOverflow(provider string, threshold time.Duration) (bool, time.Duration, int) {
 	t.mu.Lock()
 	defer t.mu.Unlock()

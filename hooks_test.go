@@ -54,30 +54,67 @@ func TestPreRequestRedirectsEligibleSourceToMappedTarget(t *testing.T) {
 	}
 }
 
-func TestRedirectFractionControlsRandomDecision(t *testing.T) {
+func TestRedirectFractionUsesDeterministicLoadRatio(t *testing.T) {
 	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
+	config := hookTestConfig("primary")
+	config.redirectFraction = 0.5
+	runtime := newPluginRuntime(config, func() time.Time { return now })
+
+	wantProviders := []string{
+		"oMLX-Ultra", "oMLX", "oMLX-Ultra", "oMLX",
+		"oMLX-Ultra", "oMLX", "oMLX-Ultra", "oMLX",
+	}
+	for index, wantProvider := range wantProviders {
+		ctx := newHookContext()
+		ctx.SetValue(schemas.BifrostContextKeyFallbackIndex, 0)
+		req := newChatRequest("oMLX", "swift_q4")
+		if err := runtime.preRequestHook(ctx, req); err != nil {
+			t.Fatalf("request %d preRequestHook returned an error: %v", index+1, err)
+		}
+		provider, _, _ := req.GetRequestFields()
+		if string(provider) != wantProvider {
+			t.Fatalf("request %d provider = %s, want %s", index+1, provider, wantProvider)
+		}
+		// Keep each request active so the next decision sees its concurrent load.
+		if _, _, err := runtime.preLLMHook(ctx, req); err != nil {
+			t.Fatalf("request %d preLLMHook returned an error: %v", index+1, err)
+		}
+	}
+}
+
+func TestLoadRatioDecisionLogIncludesCounts(t *testing.T) {
+	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
+	config := hookTestConfig("primary")
+	config.redirectFraction = 0.5
+	runtime := newPluginRuntime(config, func() time.Time { return now })
+	root, ctx := newLoggingContext(t)
+	req := newChatRequest("oMLX", "swift_q4")
+
+	if err := runtime.preRequestHook(ctx, req); err != nil {
+		t.Fatalf("preRequestHook returned an error: %v", err)
+	}
+	want := "idle-overflow decision=redirect reason=load_ratio from=oMLX/swift_q4 to=oMLX-Ultra/swift_q4 rule=max-to-ultra source_inflight=0 target_inflight=0 idle=0s"
+	if got := requireSinglePluginLog(t, root); got != want {
+		t.Fatalf("log = %q, want %q", got, want)
+	}
+}
+
+func TestRedirectFractionBoundaries(t *testing.T) {
 	tests := []struct {
 		name         string
 		fraction     float64
-		draw         float64
 		wantProvider string
 		wantReason   string
 	}{
-		{name: "zero", fraction: 0, draw: 0, wantProvider: "oMLX", wantReason: "sampled_out"},
-		{name: "half below", fraction: 0.5, draw: 0.49, wantProvider: "oMLX-Ultra", wantReason: "idle"},
-		{name: "half at threshold", fraction: 0.5, draw: 0.5, wantProvider: "oMLX", wantReason: "sampled_out"},
-		{name: "one", fraction: 1, draw: 0.999, wantProvider: "oMLX-Ultra", wantReason: "idle"},
+		{name: "zero", fraction: 0, wantProvider: "oMLX", wantReason: "load_ratio_met"},
+		{name: "one", fraction: 1, wantProvider: "oMLX-Ultra", wantReason: "idle"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
+			now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
 			config := hookTestConfig("primary")
 			config.redirectFraction = test.fraction
 			runtime := newPluginRuntime(config, func() time.Time { return now })
-			draws := 0
-			runtime.randomFloat64 = func() float64 {
-				draws++
-				return test.draw
-			}
 			root, ctx := newLoggingContext(t)
 			req := newChatRequest("oMLX", "swift_q4")
 
@@ -88,14 +125,42 @@ func TestRedirectFractionControlsRandomDecision(t *testing.T) {
 			if string(provider) != test.wantProvider {
 				t.Fatalf("provider = %s, want %s", provider, test.wantProvider)
 			}
-			if test.fraction > 0 && test.fraction < 1 && draws != 1 {
-				t.Fatalf("random draws = %d, want one per request", draws)
-			}
-			log := requireSinglePluginLog(t, root)
-			if !strings.Contains(log, "reason="+test.wantReason) {
+			if log := requireSinglePluginLog(t, root); !strings.Contains(log, "reason="+test.wantReason) {
 				t.Fatalf("log = %q, want reason %q", log, test.wantReason)
 			}
 		})
+	}
+}
+
+func TestLoadRatioKeepsSourceWhenTargetRatioIsMet(t *testing.T) {
+	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
+	config := hookTestConfig("primary")
+	config.redirectFraction = 0.5
+	runtime := newPluginRuntime(config, func() time.Time { return now })
+
+	firstCtx := newHookContext()
+	firstCtx.SetValue(schemas.BifrostContextKeyFallbackIndex, 0)
+	firstReq := newChatRequest("oMLX", "swift_q4")
+	if err := runtime.preRequestHook(firstCtx, firstReq); err != nil {
+		t.Fatalf("first preRequestHook returned an error: %v", err)
+	}
+	if _, _, err := runtime.preLLMHook(firstCtx, firstReq); err != nil {
+		t.Fatalf("first preLLMHook returned an error: %v", err)
+	}
+
+	root, secondCtx := newLoggingContext(t)
+	secondCtx.SetValue(schemas.BifrostContextKeyFallbackIndex, 0)
+	secondReq := newChatRequest("oMLX", "swift_q4")
+	if err := runtime.preRequestHook(secondCtx, secondReq); err != nil {
+		t.Fatalf("second preRequestHook returned an error: %v", err)
+	}
+	provider, _, _ := secondReq.GetRequestFields()
+	if provider != schemas.ModelProvider("oMLX") {
+		t.Fatalf("provider = %s, want oMLX", provider)
+	}
+	want := "idle-overflow decision=keep reason=load_ratio_met from=oMLX/swift_q4 target=oMLX-Ultra/swift_q4 rule=max-to-ultra source_inflight=0 target_inflight=1 idle=0s"
+	if got := requireSinglePluginLog(t, root); got != want {
+		t.Fatalf("log = %q, want %q", got, want)
 	}
 }
 

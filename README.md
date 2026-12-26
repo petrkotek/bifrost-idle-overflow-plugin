@@ -1,6 +1,6 @@
 # Bifrost idle-overflow plugin
 
-A native Go plugin for Bifrost that redirects eligible requests to an idle target provider without letting overflow traffic reset that provider's idle-time baseline.
+A native Go plugin for Bifrost that redirects eligible requests according to idle state and a target concurrent-load ratio, without letting overflow traffic reset that provider's idle-time baseline.
 
 ## Routing behavior
 
@@ -9,7 +9,8 @@ A native Go plugin for Bifrost that redirects eligible requests to an idle targe
 - A request specifically addressed to the target provider blocks new overflow redirects immediately, including while that request is in flight.
 - Overflow redirects resume only when the target has no direct request pending or active and its idle threshold is satisfied.
 - Dispatching or completing an overflow request does not update the target's direct-request idle baseline.
-- After idle and direct-request eligibility checks, `redirect_fraction` controls random sampling: `1` redirects all eligible requests, `0` redirects none, and fractional values use one random draw per request. Sampled-out requests log `reason=sampled_out`.
+- After idle and direct-request eligibility checks, `redirect_fraction` is the desired share of plugin-observed concurrent requests on the source and target providers. Direct and overflow attempts are included, and the incoming request is included in the projection.
+- The decision is deterministic: redirect when `target_inflight < redirect_fraction * (source_inflight + target_inflight + 1)`; otherwise keep the source route with `reason=load_ratio_met`. `1` redirects all eligible requests and `0` redirects none. No random draw is used.
 - The originally requested provider and the actual dispatched provider are tracked separately.
 - State is in memory and is reset by `Init`, `Cleanup`, or a process restart.
 
@@ -21,11 +22,13 @@ Each top-level pre-request hook emits one info-level plugin log entry through `c
 
 ```text
 idle-overflow decision=redirect reason=idle from=oMLX/swift_q4 to=oMLX-Ultra/swift_q4 rule=max-to-ultra idle=10m0s
+idle-overflow decision=redirect reason=load_ratio from=oMLX/swift_q4 to=oMLX-Ultra/swift_q4 rule=max-to-ultra source_inflight=0 target_inflight=0 idle=0s
+idle-overflow decision=keep reason=load_ratio_met from=oMLX/swift_q4 target=oMLX-Ultra/swift_q4 rule=max-to-ultra source_inflight=0 target_inflight=1 idle=0s
 idle-overflow decision=keep reason=target_busy from=oMLX/swift_q4 target=oMLX-Ultra/swift_q4 rule=max-to-ultra direct=1 idle=2m0s
 idle-overflow decision=keep reason=direct_target from=oMLX-Ultra/swift_q4
 ```
 
-Reason values include `idle`, `target_busy`, `idle_threshold_not_met`, `sampled_out`, `direct_target`, `tracked_request`, `untracked_provider`, `model_not_allowed`, `no_target_model`, and `route_mutation_unsupported`.
+Reason values include `idle`, `load_ratio`, `load_ratio_met`, `target_busy`, `idle_threshold_not_met`, `direct_target`, `tracked_request`, `untracked_provider`, `model_not_allowed`, `no_target_model`, and `route_mutation_unsupported`.
 
 ## Native macOS build
 
@@ -77,10 +80,12 @@ See [`config.example.json`](config.example.json). Pass the JSON object as the pl
 }
 ```
 
+Set `redirect_fraction` to `0.5` to target half of the plugin-observed source-plus-target concurrent load on the target provider.
+
 ### Fields
 
 - `assume_idle_on_start`: when `true`, a target with no observed direct completion is immediately eligible. When `false`, plugin startup is used as the initial baseline and the normal threshold still applies.
-- `redirect_fraction`: fraction of otherwise eligible requests to redirect, from `0` to `1`. The default is `1`; for example, `0.5` uses a random draw per request for approximately 50% redirection. Values outside that range are rejected.
+- `redirect_fraction`: desired target share of plugin-observed concurrent requests on the rule's source and target providers, from `0` to `1`. The default is `1` (redirect all otherwise eligible requests); `0` disables redirection. Fractional values use deterministic load-based routing rather than random sampling. Values outside that range are rejected.
 - `track_providers`: additional providers whose direct requests should be tracked. Rule source and target providers are tracked automatically.
 - `rules[].source_provider`: originally requested provider eligible for redirection.
 - `rules[].target_provider`: provider whose idle state controls redirection.
