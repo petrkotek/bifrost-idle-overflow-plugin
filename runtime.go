@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"math/rand/v2"
 	"strconv"
 	"strings"
 	"time"
@@ -11,8 +12,9 @@ import (
 )
 
 type pluginRuntime struct {
-	config  *pluginConfig
-	tracker *idleTracker
+	config        *pluginConfig
+	tracker       *idleTracker
+	randomFloat64 func() float64
 }
 
 type pluginContextKey int
@@ -107,8 +109,9 @@ func newPluginRuntime(config *pluginConfig, now func() time.Time) *pluginRuntime
 		providers = append(providers, rule.sourceProvider, rule.targetProvider)
 	}
 	return &pluginRuntime{
-		config:  config,
-		tracker: newIdleTracker(providers, now, config.assumeIdleOnStart),
+		config:        config,
+		tracker:       newIdleTracker(providers, now, config.assumeIdleOnStart),
+		randomFloat64: rand.Float64,
 	}
 }
 
@@ -135,6 +138,12 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		decision.sessionID, _ = ctx.Value(schemas.BifrostContextKeySessionID).(string)
 		ctx.Log(schemas.LogLevelInfo, decision.message())
 	}()
+
+	sampledOut := r.config.redirectFraction <= 0
+	if !sampledOut && r.config.redirectFraction < 1 {
+		// Draw once per request so every matching rule uses the same decision.
+		sampledOut = r.randomFloat64() >= r.config.redirectFraction
+	}
 
 	providerMatched := false
 	modelMatched := false
@@ -186,6 +195,14 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 			ruleDecision.reason = "target_busy"
 		}
 		if !eligible {
+			if firstBlock == nil {
+				blocked := ruleDecision
+				firstBlock = &blocked
+			}
+			continue
+		}
+		if sampledOut {
+			ruleDecision.reason = "sampled_out"
 			if firstBlock == nil {
 				blocked := ruleDecision
 				firstBlock = &blocked

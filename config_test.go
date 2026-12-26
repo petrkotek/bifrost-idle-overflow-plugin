@@ -45,6 +45,54 @@ func TestParseConfigReadsThresholdAndModelMap(t *testing.T) {
 	}
 }
 
+func TestParseConfigRedirectFraction(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   any
+		want    float64
+		wantErr bool
+	}{
+		{name: "default", want: 1},
+		{name: "zero", value: 0, want: 0},
+		{name: "half", value: 0.5, want: 0.5},
+		{name: "one", value: 1, want: 1},
+		{name: "negative", value: -0.01, wantErr: true},
+		{name: "above one", value: 1.01, wantErr: true},
+		{name: "string", value: "0.5", wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			input := map[string]any{
+				"rules": []any{
+					map[string]any{
+						"source_provider": "oMLX",
+						"target_provider": "oMLX-Ultra",
+						"idle_threshold":  "10m",
+						"model_map":       map[string]any{"swift_q4": "swift_q4"},
+					},
+				},
+			}
+			if test.value != nil {
+				input["redirect_fraction"] = test.value
+			}
+
+			config, err := parseConfig(input)
+			if test.wantErr {
+				if err == nil {
+					t.Fatal("invalid redirect_fraction should be rejected")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseConfig returned an error: %v", err)
+			}
+			if config.redirectFraction != test.want {
+				t.Fatalf("redirect fraction = %v, want %v", config.redirectFraction, test.want)
+			}
+		})
+	}
+}
+
 func TestParseConfigRejectsUnknownMode(t *testing.T) {
 	_, err := parseConfig(map[string]any{
 		"rules": []any{

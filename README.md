@@ -9,6 +9,7 @@ A native Go plugin for Bifrost that redirects eligible requests to an idle targe
 - A request specifically addressed to the target provider blocks new overflow redirects immediately, including while that request is in flight.
 - Overflow redirects resume only when the target has no direct request pending or active and its idle threshold is satisfied.
 - Dispatching or completing an overflow request does not update the target's direct-request idle baseline.
+- After idle and direct-request eligibility checks, `redirect_fraction` controls random sampling: `1` redirects all eligible requests, `0` redirects none, and fractional values use one random draw per request. Sampled-out requests log `reason=sampled_out`.
 - The originally requested provider and the actual dispatched provider are tracked separately.
 - State is in memory and is reset by `Init`, `Cleanup`, or a process restart.
 
@@ -24,7 +25,7 @@ idle-overflow decision=keep reason=target_busy from=oMLX/swift_q4 target=oMLX-Ul
 idle-overflow decision=keep reason=direct_target from=oMLX-Ultra/swift_q4
 ```
 
-Reason values include `idle`, `target_busy`, `idle_threshold_not_met`, `direct_target`, `tracked_request`, `untracked_provider`, `model_not_allowed`, `no_target_model`, and `route_mutation_unsupported`.
+Reason values include `idle`, `target_busy`, `idle_threshold_not_met`, `sampled_out`, `direct_target`, `tracked_request`, `untracked_provider`, `model_not_allowed`, `no_target_model`, and `route_mutation_unsupported`.
 
 ## Native macOS build
 
@@ -58,6 +59,7 @@ See [`config.example.json`](config.example.json). Pass the JSON object as the pl
 ```json
 {
   "assume_idle_on_start": false,
+  "redirect_fraction": 1,
   "track_providers": ["oMLX-Ultra"],
   "rules": [
     {
@@ -78,6 +80,7 @@ See [`config.example.json`](config.example.json). Pass the JSON object as the pl
 ### Fields
 
 - `assume_idle_on_start`: when `true`, a target with no observed direct completion is immediately eligible. When `false`, plugin startup is used as the initial baseline and the normal threshold still applies.
+- `redirect_fraction`: fraction of otherwise eligible requests to redirect, from `0` to `1`. The default is `1`; for example, `0.5` uses a random draw per request for approximately 50% redirection. Values outside that range are rejected.
 - `track_providers`: additional providers whose direct requests should be tracked. Rule source and target providers are tracked automatically.
 - `rules[].source_provider`: originally requested provider eligible for redirection.
 - `rules[].target_provider`: provider whose idle state controls redirection.

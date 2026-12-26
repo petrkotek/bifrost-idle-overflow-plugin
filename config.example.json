@@ -1,5 +1,6 @@
 {
   "assume_idle_on_start": false,
+  "redirect_fraction": 1,
   "track_providers": ["oMLX-Ultra"],
   "rules": [
     {

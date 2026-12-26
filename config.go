@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 )
@@ -11,6 +12,7 @@ type pluginConfig struct {
 	assumeIdleOnStart bool
 	trackProviders    []string
 	rules             []overflowRule
+	redirectFraction  float64
 }
 
 type overflowRule struct {
@@ -28,6 +30,7 @@ type rawPluginConfig struct {
 	AssumeIdleOnStart bool      `json:"assume_idle_on_start"`
 	TrackProviders    []string  `json:"track_providers"`
 	Rules             []rawRule `json:"rules"`
+	RedirectFraction  *float64  `json:"redirect_fraction"`
 }
 
 type rawRule struct {
@@ -50,6 +53,13 @@ func parseConfig(input any) (*pluginConfig, error) {
 	if err := json.Unmarshal(encoded, &raw); err != nil {
 		return nil, fmt.Errorf("decode plugin config: %w", err)
 	}
+	redirectFraction := 1.0
+	if raw.RedirectFraction != nil {
+		redirectFraction = *raw.RedirectFraction
+	}
+	if math.IsNaN(redirectFraction) || math.IsInf(redirectFraction, 0) || redirectFraction < 0 || redirectFraction > 1 {
+		return nil, fmt.Errorf("redirect_fraction must be between 0 and 1")
+	}
 	if len(raw.Rules) == 0 {
 		return nil, fmt.Errorf("at least one rule is required")
 	}
@@ -57,6 +67,7 @@ func parseConfig(input any) (*pluginConfig, error) {
 		assumeIdleOnStart: raw.AssumeIdleOnStart,
 		trackProviders:    raw.TrackProviders,
 		rules:             make([]overflowRule, 0, len(raw.Rules)),
+		redirectFraction:  redirectFraction,
 	}
 	for index, rawRule := range raw.Rules {
 		sourceProvider := strings.TrimSpace(rawRule.SourceProvider)

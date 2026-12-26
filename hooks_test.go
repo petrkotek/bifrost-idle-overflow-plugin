@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ func newHookContext() *schemas.BifrostContext {
 func hookTestConfig(mode string) *pluginConfig {
 	return &pluginConfig{
 		assumeIdleOnStart: true,
+		redirectFraction:  1,
 		rules: []overflowRule{
 			{
 				name:           "max-to-ultra",
@@ -49,6 +51,51 @@ func TestPreRequestRedirectsEligibleSourceToMappedTarget(t *testing.T) {
 	provider, model, _ := req.GetRequestFields()
 	if provider != schemas.ModelProvider("oMLX-Ultra") || model != "swift_q4" {
 		t.Fatalf("route = %s/%s, want oMLX-Ultra/swift_q4", provider, model)
+	}
+}
+
+func TestRedirectFractionControlsRandomDecision(t *testing.T) {
+	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name         string
+		fraction     float64
+		draw         float64
+		wantProvider string
+		wantReason   string
+	}{
+		{name: "zero", fraction: 0, draw: 0, wantProvider: "oMLX", wantReason: "sampled_out"},
+		{name: "half below", fraction: 0.5, draw: 0.49, wantProvider: "oMLX-Ultra", wantReason: "idle"},
+		{name: "half at threshold", fraction: 0.5, draw: 0.5, wantProvider: "oMLX", wantReason: "sampled_out"},
+		{name: "one", fraction: 1, draw: 0.999, wantProvider: "oMLX-Ultra", wantReason: "idle"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			config := hookTestConfig("primary")
+			config.redirectFraction = test.fraction
+			runtime := newPluginRuntime(config, func() time.Time { return now })
+			draws := 0
+			runtime.randomFloat64 = func() float64 {
+				draws++
+				return test.draw
+			}
+			root, ctx := newLoggingContext(t)
+			req := newChatRequest("oMLX", "swift_q4")
+
+			if err := runtime.preRequestHook(ctx, req); err != nil {
+				t.Fatalf("preRequestHook returned an error: %v", err)
+			}
+			provider, _, _ := req.GetRequestFields()
+			if string(provider) != test.wantProvider {
+				t.Fatalf("provider = %s, want %s", provider, test.wantProvider)
+			}
+			if test.fraction > 0 && test.fraction < 1 && draws != 1 {
+				t.Fatalf("random draws = %d, want one per request", draws)
+			}
+			log := requireSinglePluginLog(t, root)
+			if !strings.Contains(log, "reason="+test.wantReason) {
+				t.Fatalf("log = %q, want reason %q", log, test.wantReason)
+			}
+		})
 	}
 }
 
