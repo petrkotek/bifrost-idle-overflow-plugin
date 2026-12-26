@@ -49,6 +49,7 @@ type requestDecision struct {
 	hasIdle        bool
 	hasThreshold   bool
 	hasDirect      bool
+	sessionID      string
 }
 
 func logField(value string) string {
@@ -94,6 +95,9 @@ func (d requestDecision) message() string {
 	if d.reason == "idle_threshold_not_met" && d.hasThreshold {
 		fmt.Fprintf(&message, " threshold=%s", d.threshold)
 	}
+	if d.sessionID != "" {
+		fmt.Fprintf(&message, " session_id=%s", logField(d.sessionID))
+	}
 	return message.String()
 }
 
@@ -128,6 +132,7 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		sourceModel:    model,
 	}
 	defer func() {
+		decision.sessionID, _ = ctx.Value(schemas.BifrostContextKeySessionID).(string)
 		ctx.Log(schemas.LogLevelInfo, decision.message())
 	}()
 

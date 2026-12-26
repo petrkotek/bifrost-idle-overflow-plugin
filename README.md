@@ -16,7 +16,7 @@ Both `primary` route replacement and `fallback` insertion are supported. The imp
 
 ## Request decision logs
 
-Each top-level pre-request hook emits one info-level plugin log entry through `ctx.Log`. Entries contain the decision, reason, original route, and any relevant target/idle details; request payloads are not logged. Values containing whitespace or control characters are quoted to keep each entry on one line.
+Each top-level pre-request hook emits one info-level plugin log entry through `ctx.Log`. Entries contain the decision, reason, original route, and any relevant target/idle details; request payloads are not logged. When Bifrost supplies a session ID, the entry also includes `session_id`; requests without one keep the existing format. Values containing whitespace or control characters are quoted to keep each entry on one line.
 
 ```text
 idle-overflow decision=redirect reason=idle from=oMLX/swift_q4 to=oMLX-Ultra/swift_q4 rule=max-to-ultra idle=10m0s

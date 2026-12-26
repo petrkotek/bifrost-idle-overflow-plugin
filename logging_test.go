@@ -57,6 +57,43 @@ func TestPreRequestLogsRedirectDecision(t *testing.T) {
 	}
 }
 
+func TestPreRequestLogsSessionID(t *testing.T) {
+	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name       string
+		sessionID  string
+		wantSuffix string
+	}{
+		{
+			name:       "present",
+			sessionID:  "conversation-123",
+			wantSuffix: " session_id=conversation-123",
+		},
+		{
+			name:       "escaped",
+			sessionID:  "conversation\nforged",
+			wantSuffix: ` session_id="conversation\nforged"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			runtime := newPluginRuntime(hookTestConfig("primary"), func() time.Time { return now })
+			root, ctx := newLoggingContext(t)
+			ctx.SetValue(schemas.BifrostContextKeySessionID, test.sessionID)
+			req := newChatRequest("oMLX", "swift_q4")
+
+			if err := runtime.preRequestHook(ctx, req); err != nil {
+				t.Fatalf("preRequestHook returned an error: %v", err)
+			}
+
+			got := requireSinglePluginLog(t, root)
+			want := "idle-overflow decision=redirect reason=idle from=oMLX/swift_q4 to=oMLX-Ultra/swift_q4 rule=max-to-ultra idle=0s" + test.wantSuffix
+			if got != want {
+				t.Fatalf("log = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestPreRequestLogsKeepReasons(t *testing.T) {
 	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
 	idleConfig := hookTestConfig("primary")
