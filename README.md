@@ -5,6 +5,7 @@ A native Go plugin for Bifrost that redirects eligible requests to an idle targe
 ## Routing behavior
 
 - Idle time is measured from the last finished **direct/non-overflow** request for each tracked provider.
+- List-models calls do not reset the idle baseline when they finish.
 - A request specifically addressed to the target provider blocks new overflow redirects immediately, including while that request is in flight.
 - Overflow redirects resume only when the target has no direct request pending or active and its idle threshold is satisfied.
 - Dispatching or completing an overflow request does not update the target's direct-request idle baseline.

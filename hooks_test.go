@@ -357,6 +357,38 @@ func TestRepeatedPreLLMForSameAttemptDoesNotDoubleCount(t *testing.T) {
 	}
 }
 
+func TestListModelsCompletionDoesNotResetIdleTime(t *testing.T) {
+	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
+	config := hookTestConfig("primary")
+	config.assumeIdleOnStart = false
+	runtime := newPluginRuntime(config, func() time.Time { return now })
+	now = now.Add(10 * time.Minute)
+
+	ctx := newHookContext()
+	req := &schemas.BifrostRequest{
+		RequestType: schemas.ListModelsRequest,
+		ListModelsRequest: &schemas.BifrostListModelsRequest{
+			Provider: schemas.ModelProvider("oMLX-Ultra"),
+		},
+	}
+	if err := runtime.preRequestHook(ctx, req); err != nil {
+		t.Fatalf("preRequestHook returned an error: %v", err)
+	}
+	if _, _, err := runtime.preLLMHook(ctx, req); err != nil {
+		t.Fatalf("preLLMHook returned an error: %v", err)
+	}
+
+	now = now.Add(time.Minute)
+	if _, _, err := runtime.postLLMHook(ctx, &schemas.BifrostResponse{}, nil); err != nil {
+		t.Fatalf("postLLMHook returned an error: %v", err)
+	}
+
+	eligible, idle := runtime.tracker.canOverflow("oMLX-Ultra", 10*time.Minute)
+	if !eligible {
+		t.Fatalf("list models completion reset the idle timer: eligible=%v idle=%s", eligible, idle)
+	}
+}
+
 func TestPrimaryRedirectRejectsUnsupportedModelMutation(t *testing.T) {
 	now := time.Date(2026, time.December, 25, 12, 0, 0, 0, time.UTC)
 	runtime := newPluginRuntime(hookTestConfig("primary"), func() time.Time { return now })

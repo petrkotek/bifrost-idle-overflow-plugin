@@ -21,11 +21,12 @@ type attemptIdentity struct {
 }
 
 type attemptState struct {
-	tracker  *idleTracker
-	provider string
-	overflow bool
-	phase    attemptPhase
-	identity attemptIdentity
+	tracker      *idleTracker
+	provider     string
+	overflow     bool
+	preserveIdle bool
+	phase        attemptPhase
+	identity     attemptIdentity
 }
 
 type providerState struct {
@@ -134,7 +135,9 @@ func (t *idleTracker) finish(attempt *attemptState) {
 		if state.normalPending > 0 {
 			state.normalPending--
 		}
-		state.lastNormalFinished = t.now()
+		if !attempt.preserveIdle {
+			state.lastNormalFinished = t.now()
+		}
 	case attemptActive:
 		if attempt.overflow {
 			if state.overflowActive > 0 {
@@ -144,7 +147,9 @@ func (t *idleTracker) finish(attempt *attemptState) {
 			if state.normalActive > 0 {
 				state.normalActive--
 			}
-			state.lastNormalFinished = t.now()
+			if !attempt.preserveIdle {
+				state.lastNormalFinished = t.now()
+			}
 		}
 	}
 	attempt.phase = attemptFinished

@@ -32,6 +32,7 @@ type requestPlan struct {
 	tracker       *idleTracker
 	normalPending *attemptState
 	overflow      *overflowRoute
+	preserveIdle  bool
 }
 
 type requestDecision struct {
@@ -66,6 +67,10 @@ func formatDecisionRoute(provider, model string) string {
 		return provider
 	}
 	return provider + "/" + model
+}
+
+func isListModelsRequest(req *schemas.BifrostRequest) bool {
+	return req != nil && (req.RequestType == schemas.ListModelsRequest || req.ListModelsRequest != nil)
 }
 
 func (d requestDecision) message() string {
@@ -114,6 +119,7 @@ func (r *pluginRuntime) isTargetProvider(provider string) bool {
 
 func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas.BifrostRequest) error {
 	provider, model, fallbacks := req.GetRequestFields()
+	preserveIdle := isListModelsRequest(req)
 	sourceProvider := string(provider)
 	decision := requestDecision{
 		action:         "keep",
@@ -194,7 +200,9 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 				tracker:       r.tracker,
 				normalPending: r.tracker.beginNormalPending(sourceProvider),
 				overflow:      route,
+				preserveIdle:  preserveIdle,
 			}
+			plan.normalPending.preserveIdle = preserveIdle
 			ctx.SetValue(planContextKey, plan)
 			ruleDecision.action = "fallback"
 			ruleDecision.reason = "idle"
@@ -214,7 +222,7 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 			}
 			continue
 		}
-		plan := &requestPlan{tracker: r.tracker, overflow: route}
+		plan := &requestPlan{tracker: r.tracker, overflow: route, preserveIdle: preserveIdle}
 		ctx.SetValue(planContextKey, plan)
 		ruleDecision.action = "redirect"
 		ruleDecision.reason = "idle"
@@ -243,7 +251,9 @@ func (r *pluginRuntime) preRequestHook(ctx *schemas.BifrostContext, req *schemas
 		plan := &requestPlan{
 			tracker:       r.tracker,
 			normalPending: r.tracker.beginNormalPending(sourceProvider),
+			preserveIdle:  preserveIdle,
 		}
+		plan.normalPending.preserveIdle = preserveIdle
 		ctx.SetValue(planContextKey, plan)
 	}
 	return nil
@@ -308,6 +318,7 @@ func (r *pluginRuntime) trackActualAttempt(ctx *schemas.BifrostContext, plan *re
 		return
 	}
 	attempt := plan.tracker.beginNormalPending(provider)
+	attempt.preserveIdle = plan.preserveIdle
 	attempt.identity = identity
 	plan.tracker.activate(attempt)
 	ctx.SetValue(attemptContextKey, attempt)
